@@ -14,8 +14,10 @@ retargeted to korotovsky/slack-mcp-server), Jira (7) — all full-surface,
 source-verified, default-deny. Phases 9 (OIDC identity), 10
 (Policy CI/CD), 11 (SIEM audit sinks), and 12 (DX & release polish) all COMPLETE
 (2026-07-27 → 07-31). **All 12 phases done** — the greenfield rebuild is
-feature-complete; remaining work is an mkdocs docs site (deferred, see Phase 12)
-and whatever real deployments surface.**
+feature-complete. NEXT: **Phase 13 — `mcp-gateway scan`**, a CI-time posture
+check that turns the runtime policy model into a zero-setup front door (scan
+finds it, the gateway enforces it). Also outstanding: an mkdocs docs site
+(deferred, see Phase 12).**
 
 **Production hardening — spool rotation ✅ DONE (2026-07-31).** The audit spool
 grew unbounded and the byte-offset watermarks assumed a file that never rotates —
@@ -723,6 +725,91 @@ release; the prototype removed. Deferred, not cut: an mkdocs-material docs **sit
 `sinks.example.md`; a rendered site is presentation, and a JSON-Schema→reference
 generator is the one piece of real tooling in it, worth its own task rather than
 a rushed skeleton.
+
+## Phase 13 — `mcp-gateway scan`: CI-time posture check (size: M)
+
+**Why this phase exists.** Every phase so far hardens the *runtime* path. The
+gateway's weakness is not capability, it is the **first five minutes**: adopting
+it today means standing up a proxy in front of a server before you see any
+value. A scan verb inverts that — `pip install && scan` prints a real finding
+about a server you already run, and the gateway is then the fix for what it
+found. Scan is the front door; enforcement is the depth behind it.
+
+**Market check (verified 2026-08, do not re-litigate without re-checking).** A
+generic "static analyzer for MCP" is NOT open ground — it is occupied:
+`snyk/agent-scan` (formerly Invariant Labs' mcp-scan, acquired June 2025; v0.4.13
+Apr 2026, 15+ risk categories, auto-discovers agent configs), Cisco/eSentire
+`MCP-Scanner` (ACM/IEEE 2026), plus Inkog/PipeLab/AgentSeal. Manifest-diff
+rug-pull detection and tool-description poisoning are already shipped by
+mcp-scan. **So this phase deliberately does NOT chase breadth of rules.** Two
+findings shape it instead:
+  1. An independent audit measured a **~78% false-positive rate** on YARA-style
+     MCP scanners. Precision is the differentiator, and we already have a
+     labeled corpus + published precision/recall methodology (`redaction/eval.py`).
+  2. Of the 13+ MCP gateways surveyed, **most do access control; few inspect the
+     content of the call at runtime.** Content-level DLP with measured accuracy
+     is our real moat — scan should advertise it, not bury it.
+
+**The wedge: findings that are policy-backed.** A generic scanner ends at "this
+tool looks dangerous." Ours ends at "…and here is the rule that contains it, and
+`wrap --connector X` enforces it now." No other tool can close that loop, because
+nobody else ships both halves against one policy model.
+
+### Phase 13a — Scan over a connector pack (size: S)
+
+- [ ] `scan/` package: rules operate on the pack pair we already produce —
+      `tools.yaml` (risk-classified inventory) + `policy.yaml` (the rules).
+      Pure stdlib; no runtime, no API keys, no network.
+- [ ] Rule set v1, each mapped to OWASP Agentic/LLM Top 10 AND to the gateway
+      primitive that fixes it:
+      - `MCG001` untrusted-source tool reaches an exfil-capable sink with no
+        approval/taint gate between them (a static read of `taint_sources` /
+        `taint_sinks` / `sequence_rules` — the confused-deputy check)
+      - `MCG002` inventoried tool with no explicit rule (already enforced for our
+        own packs by `policy ci`; this generalises it)
+      - `MCG003` privileged/destructive tool reachable without `require_approval`
+      - `MCG004` secret-adjacent read not `quarantine`d or `redact:strict`
+      - `MCG005` tool description carries hidden-instruction patterns
+        (imperative text aimed at the model, HTML comments, "ignore previous")
+      - `MCG006` `default_action` is not `block` (open-by-default posture)
+- [ ] Reporters: console (default), `--json`, **`--sarif`** for GitHub code scanning
+- [ ] Exit codes for CI gating; `--fail-on {error,warning,never}`
+- [ ] Goldens: a deliberately-weak fixture pack that must trip every rule, and
+      the shipped packs which must come back clean
+
+### Phase 13b — Scan an arbitrary MCP server (size: M)
+
+- [ ] Point scan at a server we do NOT ship a pack for: read its `tools/list`
+      (or a static manifest) and run the description/posture rules
+- [ ] **Precision is the product.** Publish the FP rate on a labeled corpus the
+      way `redaction/eval.py` does, and gate it in CI. Being the *quiet* scanner
+      in a field with a measured ~78% FP rate is the whole positioning
+- [ ] `--emit-pack`: turn a scan into a scaffolded default-deny connector pack —
+      the scan→enforce bridge, and the fastest path to a new pack
+
+### Phase 13c — Drift / rug-pull guard + CI packaging (size: S)
+
+- [ ] Pin a scanned server's tool descriptions by content hash — **reuse
+      `policy/bundle.py`'s sha256 envelope, do not invent a second hashing
+      scheme** — and fail on drift (a tool whose description changed under a
+      pinned version = rug pull)
+- [ ] Ship a GitHub Action + a `pre-commit` hook; SARIF upload wired
+- [ ] README: the 10-second demo (`pip install && scan`) with a real finding, an
+      OWASP mapping table, and the honest scope note (what agent-scan does that
+      we don't, and why our findings are policy-backed)
+
+**Exit criteria:** `mcp-gateway scan --connector github` runs with zero setup and
+returns clean; the weak fixture pack trips every rule with a SARIF report GitHub
+renders; scanning a third-party server produces a finding that `--emit-pack`
+turns into an enforceable pack; the published false-positive rate is measured,
+not asserted.
+
+**Explicit non-goals.** No runtime interception in scan (that IS the gateway, and
+mixing them muddies both). No LLM-in-the-loop analysis in v1 — it destroys the
+determinism that makes a CI gate trustworthy, and it is where the FP rates come
+from. No Python agent-code AST analysis (LangGraph/OpenAI Agents SDK): it is a
+different discipline from policy analysis, and `agentic-guard` already occupies
+it thinly — revisit only if scan lands.
 
 ---
 
