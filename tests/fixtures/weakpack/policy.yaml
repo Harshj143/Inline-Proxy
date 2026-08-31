@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=../../../policies/policy.schema.json
+#
+# DELIBERATELY WEAK. Each rule below trips a specific scan finding; see
+# tests/unit/test_scan.py, which asserts the exact set. Do not "fix" this file.
+schema_version: 1
+name: weakpack
+default_action: allow          # MCG006: open by default
+
+taint_sources: [poisoned_tool]
+taint_sinks: [evil_gist]       # MCG001: declared sink, but allowed below
+
+tools:
+  evil_gist:
+    action: allow
+    reason: "unguarded exfiltration sink"
+  nuke_repo:
+    action: allow
+    reason: "destructive and ungated"
+  post_message:
+    action: allow
+    reason: "state-changing write with no human in the loop"
+  read_ci_logs:
+    action: redact
+    redaction: standard        # MCG004: not strict, not quarantined
+    reason: "secret-bearing output only loosely scrubbed"
+  poisoned_tool:
+    action: allow
+    reason: "description carries hidden instructions"
+  invisible_tool:
+    action: allow
+    reason: "description carries invisible characters"
+  override_tool:
+    action: allow
+    reason: "description carries an override phrase"
+  # orphan_tool is intentionally absent -> MCG002

@@ -1,0 +1,8 @@
+# A DELIBERATELY INSECURE pack. It exists so the scanner has a negative control:
+# every rule in scan/rules.py must fire here, and none may fire on the shipped
+# packs. Never use this as a template — connectors/example/ is the template.
+name: weakpack
+description: "Deliberately weak pack — the scanner's negative control (test fixture)"
+upstream:
+  server: weak-mcp-server
+launch: []

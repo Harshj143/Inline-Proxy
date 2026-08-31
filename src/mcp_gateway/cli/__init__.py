@@ -114,6 +114,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "against; without it a signed bundle is refused (fail closed)",
     )
     wrap.add_argument("--audit", default="audit.log", help="audit spool path (JSONL)")
+    wrap.add_argument("--audit-max-bytes", type=int, default=None, metavar="N",
+                      help="rotate the audit spool once it exceeds N bytes "
+                           "(default: no rotation — unbounded growth)")
+    wrap.add_argument("--audit-keep", type=int, default=10, metavar="N",
+                      help="retain N rotated audit segments (default: 10)")
     wrap.add_argument(
         "--principal",
         default="local",
@@ -504,6 +509,57 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8080)
 
+    scan = sub.add_parser(
+        "scan",
+        help="check a connector pack's posture (CI-time, no server needed)",
+        description=(
+            "Read a pack's tool inventory and its policy and report where they "
+            "disagree: unguarded exfiltration sinks, destructive tools that are "
+            "not blocked, secret-bearing output that is not contained, poisoned "
+            "tool descriptions, and open-by-default posture. No proxy, no "
+            "upstream server, no API key. Every finding names the gateway "
+            "primitive that fixes it."
+        ),
+    )
+    scan_src = scan.add_mutually_exclusive_group(required=True)
+    scan_src.add_argument("--connector", metavar="NAME",
+                          help="a pack by name (see `connectors list`)")
+    scan_src.add_argument("--pack", metavar="DIR",
+                          help="a connector directory to scan in place")
+    scan_src.add_argument("--manifest", metavar="FILE",
+                          help="a static tools/list export (JSON or YAML) — nothing "
+                               "is executed, so this is the CI-safe way to scan a "
+                               "third-party server")
+    scan_src.add_argument("--server", metavar="'CMD ARGS'",
+                          help="launch an MCP server over stdio and read its surface. "
+                               "WARNING: this RUNS the command you are assessing; "
+                               "prefer --manifest unless you already trust it")
+    scan_src.add_argument("--eval", action="store_true",
+                          help="print MCG005's precision/recall on the labelled "
+                               "corpus and exit")
+    scan.add_argument("--json", action="store_true", help="machine-readable output")
+    scan.add_argument("--sarif", nargs="?", const="-", metavar="FILE",
+                      help="SARIF 2.1.0 for GitHub code scanning ('-' or omit for stdout)")
+    scan.add_argument("--fail-on", default="error",
+                      choices=["error", "warning", "note", "never"],
+                      help="exit non-zero at or above this severity (default: error)")
+    scan.add_argument("--root", metavar="DIR", default=None,
+                      help="report paths relative to this directory (default: the pack)")
+    scan.add_argument("--emit-pack", metavar="DIR", default=None,
+                      help="write a reviewable default-deny connector pack for the "
+                           "scanned surface (--manifest/--server only)")
+    scan.add_argument("--force", action="store_true",
+                      help="overwrite a non-empty --emit-pack directory")
+    scan.add_argument("--timeout", type=float, default=20.0, metavar="SECONDS",
+                      help="how long to wait on a --server probe (default: 20)")
+    scan.add_argument("--pin", metavar="FILE", default=None,
+                      help="record the scanned surface to FILE so later scans can "
+                           "detect drift (--manifest/--server only)")
+    scan.add_argument("--check-pin", metavar="FILE", default=None,
+                      help="compare the scanned surface against a pin and report "
+                           "drift — a changed description on an approved tool is "
+                           "the rug-pull signature")
+
     sub.add_parser("version", help="print the gateway version")
     return parser
 
@@ -639,7 +695,9 @@ def _run_wrap(ns: argparse.Namespace) -> int:
               file=sys.stderr)
         return 2
 
-    recorder = AuditRecorder([JsonlSpool(ns.audit)])
+    recorder = AuditRecorder([JsonlSpool(
+        ns.audit, max_bytes=ns.audit_max_bytes, keep=ns.audit_keep
+    )])
     # Bundle mode verifies before enforcing and audits a rejection before exit,
     # so the recorder must exist first. Non-bundle mode is unchanged.
     bundle_annotations: dict = {}
@@ -1053,13 +1111,13 @@ def _run_audit_forward(ns: argparse.Namespace) -> int:
             f"warning: forwarder lag is {lag} bytes — is the {sink.name} sink down?",
             file=sys.stderr,
         ),
+        on_gap=lambda detail: print(f"AUDIT GAP: {detail}", file=sys.stderr),
     )
     print(f"forwarding {ns.audit} -> {sink.name} (format={ns.format}, watermark={watermark})")
 
     if ns.once:
         result = forwarder.drain()
-        print(f"drained {result.delivered} event(s); watermark at {result.watermark}, "
-              f"{result.lag_bytes} byte(s) behind")
+        print(f"drained {result.delivered} event(s); {result.lag_bytes} byte(s) behind")
         if not result.ok:
             print(f"error: delivery failed: {result.error}", file=sys.stderr)
             return 1
@@ -1296,11 +1354,97 @@ def _run_connectors_scaffold(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _run_scan(ns: argparse.Namespace) -> int:
+    """Scan a pack and render it. Exit code is the CI gate."""
+    import shlex
+    from pathlib import Path as _Path
+
+    from mcp_gateway.scan import (
+        build_pin,
+        classify_all,
+        emit_pack,
+        format_text,
+        read_pin,
+        scan_manifest,
+        scan_named,
+        scan_pack,
+        scan_server,
+        to_json,
+        to_sarif,
+        write_pin,
+    )
+    from mcp_gateway.scan import summarize as _summarize
+
+    if ns.eval:
+        from mcp_gateway.scan.eval import evaluate, format_report
+
+        print(format_report(evaluate()))
+        return 0
+
+    root = _Path(ns.root) if ns.root else None
+    if (ns.pin or ns.check_pin) and (ns.connector or ns.pack):
+        raise GatewayError("--pin/--check-pin apply to a scanned SURFACE; use "
+                           "--manifest or --server (a pack is already a reviewed "
+                           "record of its own surface)")
+
+    pin = read_pin(ns.check_pin) if ns.check_pin else None
+    specs = None
+    if ns.connector:
+        report = scan_named(ns.connector, root=root)
+    elif ns.pack:
+        report = scan_pack(ns.pack, root=root)
+    elif ns.manifest:
+        report, specs = scan_manifest(ns.manifest, root=root, pin=pin)
+    else:
+        report, specs = scan_server(
+            shlex.split(ns.server), root=root, timeout=ns.timeout, pin=pin
+        )
+
+    if ns.pin:
+        written = write_pin(build_pin(specs, source=report.target), ns.pin)
+        print(f"pinned {len(specs)} tool(s) to {written}", file=sys.stderr)
+
+    if ns.emit_pack:
+        if specs is None:
+            raise GatewayError("--emit-pack needs --manifest or --server (a pack "
+                               "already has a policy; use --override to change it)")
+        launch = shlex.split(ns.server) if ns.server else []
+        target = emit_pack(
+            ns.emit_pack, specs, classify_all(specs),
+            source=report.target, launch=launch, force=ns.force,
+        )
+        print(f"wrote pack to {target} — REVIEW IT, then: "
+              f"mcp-gateway wrap --connector {target.name} -- <server cmd>",
+              file=sys.stderr)
+
+    if specs is not None and not ns.json and not ns.sarif:
+        print(f"surface: {_summarize(classify_all(specs))}", file=sys.stderr)
+
+    if ns.json:
+        print(to_json(report))
+    elif ns.sarif:
+        sarif = to_sarif(report, root=root)
+        if ns.sarif == "-":
+            print(sarif)
+        else:
+            _Path(ns.sarif).write_text(sarif, encoding="utf-8")
+            counts = report.counts()
+            print(f"wrote SARIF to {ns.sarif} "
+                  f"({counts['error']} error(s), {counts['warning']} warning(s))",
+                  file=sys.stderr)
+    else:
+        print(format_text(report, root=root))
+
+    return 1 if report.should_fail(ns.fail_on) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ns = _build_parser().parse_args(argv)
     try:
         if ns.command == "wrap":
             return _run_wrap(ns)
+        if ns.command == "scan":
+            return _run_scan(ns)
         if ns.command == "connectors":
             if ns.connectors_command == "list":
                 return _run_connectors_list(ns)

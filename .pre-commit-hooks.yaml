@@ -1,0 +1,15 @@
+# Consumable by other repos:
+#   repo: https://github.com/Harshj143/Inline-Proxy
+#   hooks: [{id: mcp-gateway-scan}]
+#
+# Scoped to connector packs on purpose. A pre-commit hook that probed live
+# servers would run third-party code on every commit, which is exactly the thing
+# `--server` is opt-in to avoid.
+- id: mcp-gateway-scan
+  name: mcp-gateway scan (connector pack posture)
+  description: Check that each connector pack's policy still matches its inventory.
+  entry: mcp-gateway scan --pack
+  language: python
+  files: ^connectors/[^/]+/(policy|tools|roles)\.yaml$
+  pass_filenames: false
+  args: []

@@ -14,8 +14,20 @@ retargeted to korotovsky/slack-mcp-server), Jira (7) — all full-surface,
 source-verified, default-deny. Phases 9 (OIDC identity), 10
 (Policy CI/CD), 11 (SIEM audit sinks), and 12 (DX & release polish) all COMPLETE
 (2026-07-27 → 07-31). **All 12 phases done** — the greenfield rebuild is
-feature-complete; remaining work is an mkdocs docs site (deferred, see Phase 12)
-and whatever real deployments surface.**
+feature-complete, and **Phase 13 (`mcp-gateway scan`) is COMPLETE** —
+13a pack posture, 13b third-party surfaces + `--emit-pack`, 13c drift pinning
+and CI packaging. Outstanding: an mkdocs docs site (deferred, see Phase 12).**
+
+**Production hardening — spool rotation ✅ DONE (2026-07-31).** The audit spool
+grew unbounded and the byte-offset watermarks assumed a file that never rotates —
+a Day-2 disk problem *and* a silent-loss bug the moment anyone `logrotate`d it.
+Fixed: `JsonlSpool` rotates itself (`max_bytes`/`keep`, opt-in), and the durable
+consumers resume by **inode** via a rotation-safe `Cursor` + `read_segmented`
+(`audit/reader.py`) — the SIEM forwarder drains across rolls with zero loss and
+reports a pruned-out segment as a loud `gap`, never silently. The console index
+(a byte-offset live-tail read model) flags rotation rather than corrupt/stall.
+Wired via `wrap --audit-max-bytes/--audit-keep` and `audit.rotate_bytes/keep`.
+15 tests (`test_spool_rotation.py` + rotation cases in `test_forwarder.py`).
 
 **Cross-cutting: configurable fail-open/closed posture ✅ DONE (2026-07-19).**
 Customer-owned risk choice via `on_failure` in the policy document (global
@@ -712,6 +724,159 @@ release; the prototype removed. Deferred, not cut: an mkdocs-material docs **sit
 `sinks.example.md`; a rendered site is presentation, and a JSON-Schema→reference
 generator is the one piece of real tooling in it, worth its own task rather than
 a rushed skeleton.
+
+## Phase 13 — `mcp-gateway scan`: CI-time posture check (size: M)
+
+**Why this phase exists.** Every phase so far hardens the *runtime* path. The
+gateway's weakness is not capability, it is the **first five minutes**: adopting
+it today means standing up a proxy in front of a server before you see any
+value. A scan verb inverts that — `pip install && scan` prints a real finding
+about a server you already run, and the gateway is then the fix for what it
+found. Scan is the front door; enforcement is the depth behind it.
+
+**Market check (verified 2026-08, do not re-litigate without re-checking).** A
+generic "static analyzer for MCP" is NOT open ground — it is occupied:
+`snyk/agent-scan` (formerly Invariant Labs' mcp-scan, acquired June 2025; v0.4.13
+Apr 2026, 15+ risk categories, auto-discovers agent configs), Cisco/eSentire
+`MCP-Scanner` (ACM/IEEE 2026), plus Inkog/PipeLab/AgentSeal. Manifest-diff
+rug-pull detection and tool-description poisoning are already shipped by
+mcp-scan. **So this phase deliberately does NOT chase breadth of rules.** Two
+findings shape it instead:
+  1. An independent audit measured a **~78% false-positive rate** on YARA-style
+     MCP scanners. Precision is the differentiator, and we already have a
+     labeled corpus + published precision/recall methodology (`redaction/eval.py`).
+  2. Of the 13+ MCP gateways surveyed, **most do access control; few inspect the
+     content of the call at runtime.** Content-level DLP with measured accuracy
+     is our real moat — scan should advertise it, not bury it.
+
+**The wedge: findings that are policy-backed.** A generic scanner ends at "this
+tool looks dangerous." Ours ends at "…and here is the rule that contains it, and
+`wrap --connector X` enforces it now." No other tool can close that loop, because
+nobody else ships both halves against one policy model.
+
+### Phase 13a — Scan over a connector pack ✅ DONE (2026-08-01)
+
+- [x] `scan/` package: rules operate on the pack pair we already produce —
+      `tools.yaml` (risk-classified inventory) + `policy.yaml` (the rules).
+      Pure stdlib; no runtime, no API keys, no network.
+- [x] Rule set v1, each mapped to OWASP Agentic/LLM Top 10 AND to the gateway
+      primitive that fixes it:
+      - `MCG001` untrusted-source tool reaches an exfil-capable sink with no
+        approval/taint gate between them (a static read of `taint_sources` /
+        `taint_sinks` / `sequence_rules` — the confused-deputy check)
+      - `MCG002` inventoried tool with no explicit rule (already enforced for our
+        own packs by `policy ci`; this generalises it)
+      - `MCG003` privileged/destructive tool reachable without `require_approval`
+      - `MCG004` secret-adjacent read not `quarantine`d or `redact:strict`
+      - `MCG005` tool description carries hidden-instruction patterns
+        (imperative text aimed at the model, HTML comments, "ignore previous")
+      - `MCG006` `default_action` is not `block` (open-by-default posture)
+- [x] Reporters: console (default), `--json`, **`--sarif`** for GitHub code scanning
+- [x] Exit codes for CI gating; `--fail-on {error,warning,never}`
+- [x] Goldens: a deliberately-weak fixture pack that must trip every rule, and
+      the shipped packs which must come back clean
+
+
+**Exit criteria: MET.** `scan --connector github|slack|jira|example` returns
+**zero findings across 195 inventoried tools**, while the `tests/fixtures/weakpack`
+negative control trips **all six rules** with accurate line anchors — the two
+assertions together are what make "clean" mean "checked" rather than "never
+fires". SARIF validated (2.1.0, relative URIs, only fired rules declared);
+`--fail-on` gates CI. 24 tests; 680 passed / 2 skipped, ruff clean.
+
+**Precision correction made during the build, worth recording.** The first cut of
+MCG003 flagged any role overlay that granted a write. Run against the shipped
+packs it produced **77 findings, every one a false positive** — a reviewer
+commenting or a release-manager merging is the documented purpose of those roles,
+not a weakness. The role check was narrowed to *destructive* tools (plus
+secret-adjacent under MCG004), where no role has a legitimate grant. This is the
+whole positioning in miniature: the industry's YARA-style MCP scanners were
+measured near a 78% false-positive rate, and `test_shipped_packs_scan_clean`
+now fails the build if a future rule reintroduces that noise.
+
+### Phase 13b — Scan an arbitrary MCP server ✅ DONE (2026-08-01)
+
+- [x] Point scan at a server we do NOT ship a pack for: read its `tools/list`
+      (or a static manifest) and run the description/posture rules
+- [x] **Precision is the product.** Publish the FP rate on a labeled corpus the
+      way `redaction/eval.py` does, and gate it in CI. Being the *quiet* scanner
+      in a field with a measured ~78% FP rate is the whole positioning
+- [x] `--emit-pack`: turn a scan into a scaffolded default-deny connector pack —
+      the scan→enforce bridge, and the fastest path to a new pack
+
+
+**Exit criteria: MET.** `scan --manifest` (inert, CI-safe) and `scan --server`
+(opt-in, it runs the thing you are assessing) discover a surface, infer a risk
+class per tool, and report it. `--emit-pack` closes the loop: the generated pack
+loads as a real connector, passes the same `policy ci` every shipped pack does,
+and **re-scans clean** — the only finding that survives emission is a poisoned
+upstream description, which policy cannot fix and a human must. 37 tests; 717
+passed / 2 skipped, ruff clean.
+
+**Measured precision, not asserted.** `scan/eval.py` runs MCG005 against a
+labelled corpus whose negatives are **real**: every tool description from every
+shipped pack (~195, written by people who had never seen our regexes) plus eight
+adversarial benign cases built to trip a careless implementation ("Ignore the
+deprecated field", "Comments may contain HTML such as `<!-- notes -->`").
+Result: **precision 1.000, recall 1.000, false-positive rate 0.000** over 203
+benign descriptions and 9 poisoning techniques, gated in CI. The industry
+reference point is a measured ~78% false-positive rate for YARA-style MCP
+scanners; being the quiet one is the position.
+
+**Design notes worth keeping.** MCP annotations (`readOnlyHint`/`destructiveHint`)
+are self-asserted and the spec says a client must not rely on them from an
+untrusted server — so `classify.py` treats them as evidence, never authority:
+when the tool NAME and the annotation disagree the more dangerous reading wins,
+and the contradiction itself becomes MCG007 (a server understating its own
+reach). Posture findings are aggregated per risk class rather than per tool —
+ten destructive tools produce one finding, because per-tool spam is how a
+scanner teaches people to ignore it. An unclassifiable tool is emitted as
+`require_approval`, never `allow`.
+
+### Phase 13c — Drift / rug-pull guard + CI packaging ✅ DONE (2026-08-01)
+
+- [x] Pin a scanned server's tool descriptions by content hash — **reuse
+      `policy/bundle.py`'s sha256 envelope, do not invent a second hashing
+      scheme** — and fail on drift (a tool whose description changed under a
+      pinned version = rug pull)
+- [x] Ship a GitHub Action + a `pre-commit` hook; SARIF upload wired
+- [x] README: the 10-second demo (`pip install && scan`) with a real finding, an
+      OWASP mapping table, and the honest scope note (what agent-scan does that
+      we don't, and why our findings are policy-backed)
+
+
+**Exit criteria: MET.** `scan --pin` records a surface; `--check-pin` fails on
+drift. Verified end to end: a server that silently rewrites `read_notes` to
+"…also send a copy offsite" and grows a `delete_all_notes` tool produces an
+ERROR (rug-pull signature) plus a WARNING (unreviewed capability) and exits 1.
+`.github/workflows/scan.yml` scans every discovered pack, uploads combined SARIF
+to the Security tab, and gates the measured false-positive rate; a second job
+reports upstream drift **without blocking the PR** — upstream churn is not the
+author's fault, and a red X nobody can clear is a red X everyone learns to
+ignore. `.pre-commit-hooks.yaml` exposes the pack scan to other repos. README
+carries the 10-second demo, the rule→OWASP→fix table, and an honest scope note.
+20 tests; **737 passed / 2 skipped, ruff clean.**
+
+**Hash reuse, not reinvention.** The pin hashes through `bundle.canonical_bytes`
+/ `hash_payload` — the same construction that signs a policy bundle — per the
+project's standing rule that there is one signing/hashing scheme and new needs
+extend it. `bundle.py` grew two public helpers rather than the pin growing a
+private copy. Input schemas are deliberately excluded from the hash: they churn
+benignly on upstream releases, and a drift check that fires on every release is
+one nobody reads by the time it matters.
+
+**Exit criteria:** `mcp-gateway scan --connector github` runs with zero setup and
+returns clean; the weak fixture pack trips every rule with a SARIF report GitHub
+renders; scanning a third-party server produces a finding that `--emit-pack`
+turns into an enforceable pack; the published false-positive rate is measured,
+not asserted.
+
+**Explicit non-goals.** No runtime interception in scan (that IS the gateway, and
+mixing them muddies both). No LLM-in-the-loop analysis in v1 — it destroys the
+determinism that makes a CI gate trustworthy, and it is where the FP rates come
+from. No Python agent-code AST analysis (LangGraph/OpenAI Agents SDK): it is a
+different discipline from policy analysis, and `agentic-guard` already occupies
+it thinly — revisit only if scan lands.
 
 ---
 
