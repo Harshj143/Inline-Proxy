@@ -28,7 +28,7 @@ from mcp_gateway.scan import (
     to_json,
     to_sarif,
 )
-from mcp_gateway.scan.rules import RULES
+from mcp_gateway.scan.rules import PACK_RULE_IDS
 
 ROOT = Path(__file__).resolve().parents[2]
 WEAK = ROOT / "tests" / "fixtures" / "weakpack"
@@ -60,10 +60,17 @@ def test_shipped_packs_actually_have_a_surface_to_scan():
 
 
 # ---------------------------------------------------- the false-negative guard
-def test_weak_fixture_trips_every_rule():
+def test_weak_fixture_trips_every_pack_rule():
+    """Every rule that CAN fire on a pack must fire here.
+
+    Scoped to PACK_RULE_IDS on purpose: MCG007 (the server misrepresenting its
+    own tools) needs a discovered surface and has no inputs on a pack, so
+    asserting against the whole registry would demand a finding that cannot
+    exist.
+    """
     report = scan_pack(WEAK)
-    assert _rules_fired(report) == set(RULES), (
-        f"rules that did not fire: {set(RULES) - _rules_fired(report)}"
+    assert _rules_fired(report) == set(PACK_RULE_IDS), (
+        f"rules that did not fire: {set(PACK_RULE_IDS) - _rules_fired(report)}"
     )
 
 

@@ -11,10 +11,15 @@ tool looks dangerous"; every finding here names the gateway primitive that
 contains it, because we ship the enforcement half too — the scan finds it, and
 `wrap --connector <pack>` fixes it.
 
+Phase 13b extends this to servers we ship no pack for: `scan_manifest` /
+`scan_server` discover the surface, infer a risk class per tool, and can emit a
+reviewable default-deny pack (`--emit-pack`) that closes the loop back to
+enforcement.
+
 Deliberately NOT here (see docs/PLAN.md Phase 13): no runtime interception, no
 LLM-in-the-loop judgement (it destroys the determinism a CI gate depends on, and
 is where the industry's false-positive rates come from), no agent-code AST
-analysis. Scanning an arbitrary third-party server is 13b.
+analysis.
 """
 
 from __future__ import annotations
@@ -23,9 +28,25 @@ from pathlib import Path
 
 from mcp_gateway.connectors.base import POLICY, TOOLS, Connector, load_connector
 from mcp_gateway.core.errors import ConnectorError
+from mcp_gateway.scan.classify import Classification, classify_all
+from mcp_gateway.scan.discover import (
+    DiscoveryError,
+    ToolSpec,
+    describe_source,
+    discover_from_manifest,
+    discover_from_server,
+)
+from mcp_gateway.scan.emit import emit_pack
 from mcp_gateway.scan.model import ERROR, NOTE, SEVERITIES, WARNING, Finding, ScanReport
 from mcp_gateway.scan.report import format_text, to_json, to_sarif
-from mcp_gateway.scan.rules import ALL_RULES, RULES, ScanContext
+from mcp_gateway.scan.rules import (
+    ALL_RULES,
+    PACK_RULE_IDS,
+    RULES,
+    SURFACE_RULE_IDS,
+    ScanContext,
+)
+from mcp_gateway.scan.surface import scan_surface, summarize
 
 
 def _declared_roles(engine) -> list[str]:
@@ -77,10 +98,33 @@ def scan_named(name: str, *, root: Path | None = None) -> ScanReport:
     return scan_connector(find_connector(name), root=root)
 
 
+def scan_manifest(path: str | Path, *, root: Path | None = None) -> tuple[ScanReport, list]:
+    """Scan a static tool-table export. Nothing is executed (the CI-safe path)."""
+    specs = discover_from_manifest(path)
+    report = scan_surface(specs, source=str(path), root=root, location=Path(path))
+    return report, specs
+
+
+def scan_server(
+    command: list[str], *, root: Path | None = None, timeout: float = 20.0
+) -> tuple[ScanReport, list]:
+    """Launch an MCP server, read its surface, and scan it.
+
+    THIS RUNS `command` — see `discover.py`. Opt-in, never inferred.
+    """
+    specs = discover_from_server(command, timeout=timeout)
+    source = describe_source(command, None)
+    return scan_surface(specs, source=source, root=root), specs
+
+
 __all__ = [
     "ERROR", "WARNING", "NOTE", "SEVERITIES",
     "Finding", "ScanReport", "ScanContext", "RULES",
+    "PACK_RULE_IDS", "SURFACE_RULE_IDS",
     "scan_connector", "scan_pack", "scan_named",
+    "scan_manifest", "scan_server", "scan_surface", "summarize",
+    "ToolSpec", "DiscoveryError", "Classification", "classify_all",
+    "emit_pack",
     "format_text", "to_json", "to_sarif",
     "ConnectorError",
 ]

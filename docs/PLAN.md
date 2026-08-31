@@ -795,15 +795,44 @@ whole positioning in miniature: the industry's YARA-style MCP scanners were
 measured near a 78% false-positive rate, and `test_shipped_packs_scan_clean`
 now fails the build if a future rule reintroduces that noise.
 
-### Phase 13b — Scan an arbitrary MCP server (size: M)
+### Phase 13b — Scan an arbitrary MCP server ✅ DONE (2026-08-01)
 
-- [ ] Point scan at a server we do NOT ship a pack for: read its `tools/list`
+- [x] Point scan at a server we do NOT ship a pack for: read its `tools/list`
       (or a static manifest) and run the description/posture rules
-- [ ] **Precision is the product.** Publish the FP rate on a labeled corpus the
+- [x] **Precision is the product.** Publish the FP rate on a labeled corpus the
       way `redaction/eval.py` does, and gate it in CI. Being the *quiet* scanner
       in a field with a measured ~78% FP rate is the whole positioning
-- [ ] `--emit-pack`: turn a scan into a scaffolded default-deny connector pack —
+- [x] `--emit-pack`: turn a scan into a scaffolded default-deny connector pack —
       the scan→enforce bridge, and the fastest path to a new pack
+
+
+**Exit criteria: MET.** `scan --manifest` (inert, CI-safe) and `scan --server`
+(opt-in, it runs the thing you are assessing) discover a surface, infer a risk
+class per tool, and report it. `--emit-pack` closes the loop: the generated pack
+loads as a real connector, passes the same `policy ci` every shipped pack does,
+and **re-scans clean** — the only finding that survives emission is a poisoned
+upstream description, which policy cannot fix and a human must. 37 tests; 717
+passed / 2 skipped, ruff clean.
+
+**Measured precision, not asserted.** `scan/eval.py` runs MCG005 against a
+labelled corpus whose negatives are **real**: every tool description from every
+shipped pack (~195, written by people who had never seen our regexes) plus eight
+adversarial benign cases built to trip a careless implementation ("Ignore the
+deprecated field", "Comments may contain HTML such as `<!-- notes -->`").
+Result: **precision 1.000, recall 1.000, false-positive rate 0.000** over 203
+benign descriptions and 9 poisoning techniques, gated in CI. The industry
+reference point is a measured ~78% false-positive rate for YARA-style MCP
+scanners; being the quiet one is the position.
+
+**Design notes worth keeping.** MCP annotations (`readOnlyHint`/`destructiveHint`)
+are self-asserted and the spec says a client must not rely on them from an
+untrusted server — so `classify.py` treats them as evidence, never authority:
+when the tool NAME and the annotation disagree the more dangerous reading wins,
+and the contradiction itself becomes MCG007 (a server understating its own
+reach). Posture findings are aggregated per risk class rather than per tool —
+ten destructive tools produce one finding, because per-tool spam is how a
+scanner teaches people to ignore it. An unclassifiable tool is emitted as
+`require_approval`, never `allow`.
 
 ### Phase 13c — Drift / rug-pull guard + CI packaging (size: S)
 

@@ -526,6 +526,17 @@ def _build_parser() -> argparse.ArgumentParser:
                           help="a pack by name (see `connectors list`)")
     scan_src.add_argument("--pack", metavar="DIR",
                           help="a connector directory to scan in place")
+    scan_src.add_argument("--manifest", metavar="FILE",
+                          help="a static tools/list export (JSON or YAML) — nothing "
+                               "is executed, so this is the CI-safe way to scan a "
+                               "third-party server")
+    scan_src.add_argument("--server", metavar="'CMD ARGS'",
+                          help="launch an MCP server over stdio and read its surface. "
+                               "WARNING: this RUNS the command you are assessing; "
+                               "prefer --manifest unless you already trust it")
+    scan_src.add_argument("--eval", action="store_true",
+                          help="print MCG005's precision/recall on the labelled "
+                               "corpus and exit")
     scan.add_argument("--json", action="store_true", help="machine-readable output")
     scan.add_argument("--sarif", nargs="?", const="-", metavar="FILE",
                       help="SARIF 2.1.0 for GitHub code scanning ('-' or omit for stdout)")
@@ -534,6 +545,13 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="exit non-zero at or above this severity (default: error)")
     scan.add_argument("--root", metavar="DIR", default=None,
                       help="report paths relative to this directory (default: the pack)")
+    scan.add_argument("--emit-pack", metavar="DIR", default=None,
+                      help="write a reviewable default-deny connector pack for the "
+                           "scanned surface (--manifest/--server only)")
+    scan.add_argument("--force", action="store_true",
+                      help="overwrite a non-empty --emit-pack directory")
+    scan.add_argument("--timeout", type=float, default=20.0, metavar="SECONDS",
+                      help="how long to wait on a --server probe (default: 20)")
 
     sub.add_parser("version", help="print the gateway version")
     return parser
@@ -1331,13 +1349,56 @@ def _run_connectors_scaffold(ns: argparse.Namespace) -> int:
 
 def _run_scan(ns: argparse.Namespace) -> int:
     """Scan a pack and render it. Exit code is the CI gate."""
+    import shlex
     from pathlib import Path as _Path
 
-    from mcp_gateway.scan import format_text, scan_named, scan_pack, to_json, to_sarif
+    from mcp_gateway.scan import (
+        classify_all,
+        emit_pack,
+        format_text,
+        scan_manifest,
+        scan_named,
+        scan_pack,
+        scan_server,
+        to_json,
+        to_sarif,
+    )
+    from mcp_gateway.scan import summarize as _summarize
+
+    if ns.eval:
+        from mcp_gateway.scan.eval import evaluate, format_report
+
+        print(format_report(evaluate()))
+        return 0
 
     root = _Path(ns.root) if ns.root else None
-    report = scan_named(ns.connector, root=root) if ns.connector \
-        else scan_pack(ns.pack, root=root)
+    specs = None
+    if ns.connector:
+        report = scan_named(ns.connector, root=root)
+    elif ns.pack:
+        report = scan_pack(ns.pack, root=root)
+    elif ns.manifest:
+        report, specs = scan_manifest(ns.manifest, root=root)
+    else:
+        report, specs = scan_server(
+            shlex.split(ns.server), root=root, timeout=ns.timeout
+        )
+
+    if ns.emit_pack:
+        if specs is None:
+            raise GatewayError("--emit-pack needs --manifest or --server (a pack "
+                               "already has a policy; use --override to change it)")
+        launch = shlex.split(ns.server) if ns.server else []
+        target = emit_pack(
+            ns.emit_pack, specs, classify_all(specs),
+            source=report.target, launch=launch, force=ns.force,
+        )
+        print(f"wrote pack to {target} — REVIEW IT, then: "
+              f"mcp-gateway wrap --connector {target.name} -- <server cmd>",
+              file=sys.stderr)
+
+    if specs is not None and not ns.json and not ns.sarif:
+        print(f"surface: {_summarize(classify_all(specs))}", file=sys.stderr)
 
     if ns.json:
         print(to_json(report))

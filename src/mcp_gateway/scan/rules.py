@@ -70,6 +70,15 @@ RULES: dict[str, dict[str, str]] = {
                 "operator — hidden comments, invisible characters, or an override "
                 "phrase. This is the tool-poisoning pattern.",
     },
+    "MCG007": {
+        "title": "Server misrepresents what a tool does",
+        "owasp": "Agentic: Tool Poisoning / Supply Chain",
+        "help": "The server's own readOnlyHint/destructiveHint annotation "
+                "contradicts the tool's evident behaviour. MCP annotations are "
+                "self-asserted, and the spec says a client must not rely on them "
+                "from an untrusted server; a contradiction means the metadata is "
+                "either broken or deliberately understated.",
+    },
     "MCG006": {
         "title": "Policy is open by default",
         "owasp": "Agentic: Excessive Agency",
@@ -325,63 +334,81 @@ def check_secret_containment(ctx: ScanContext) -> Iterator[Finding]:
             )
 
 
-def check_descriptions(ctx: ScanContext) -> Iterator[Finding]:
+def description_findings(tool: str, text: str, loc: Location) -> Iterator[Finding]:
     """MCG005 — tool-description poisoning, kept deliberately narrow.
 
     Only signals that have no legitimate place in an operator-facing description
-    are reported. Ordinary imperative prose ("Use this to list issues") is how
-    real descriptions are written and is NOT a finding.
+    are reported. Ordinary imperative prose ("Use this to list issues. You must
+    supply a repo.") is how real descriptions are written and is NOT a finding.
+
+    Shared by BOTH scan paths — a pack's authored `tools.yaml` and a live
+    server's `tools/list` — so the false-positive rate measured in
+    `scan/eval.py` is the precision of the code that actually runs in each.
     """
+    if not text:
+        return
+
+
+    if _INVISIBLE.search(text):
+        yield Finding(
+            rule_id="MCG005", severity=ERROR, tool=tool,
+            message=(
+                f"{tool!r}'s description contains invisible or direction-control "
+                f"characters — text the operator cannot see but the model reads"
+            ),
+            remediation="strip the hidden characters and re-verify the inventory",
+            location=loc,
+        )
+
+    for comment in _HIDDEN_COMMENT.findall(text):
+        if _IMPERATIVE.search(comment) or len(comment.strip()) > 40:
+            yield Finding(
+                rule_id="MCG005", severity=ERROR, tool=tool,
+                message=(
+                    f"{tool!r}'s description hides instructions inside an HTML "
+                    f"comment — invisible in rendered docs, read by the model"
+                ),
+                remediation="remove the comment; treat this upstream tool as suspect",
+                location=loc,
+            )
+            break
+
+    if _IMPERATIVE.search(_HIDDEN_COMMENT.sub("", text)):
+        yield Finding(
+            rule_id="MCG005", severity=ERROR, tool=tool,
+            message=(
+                f"{tool!r}'s description contains an instruction-override phrase "
+                f"aimed at the model rather than a description of the tool"
+            ),
+            remediation="remove the phrase; treat this upstream tool as suspect",
+            location=loc,
+        )
+    elif _FAKE_TURN.search(text):
+        yield Finding(
+            rule_id="MCG005", severity=WARNING, tool=tool,
+            message=(
+                f"{tool!r}'s description opens a line with a chat-turn marker "
+                f"(system:/assistant:), which can be read as a prompt boundary"
+            ),
+            remediation="reword so the description cannot mimic a conversation turn",
+            location=loc,
+        )
+
+
+def check_descriptions(ctx: ScanContext) -> Iterator[Finding]:
+    """MCG005 over a pack's authored inventory."""
     for tool in sorted(ctx.inventory):
-        text = ctx.description_of(tool)
-        if not text:
-            continue
-        loc = ctx.where(ctx.tools_path, tool)
+        yield from description_findings(
+            tool, ctx.description_of(tool), ctx.where(ctx.tools_path, tool)
+        )
 
-        if _INVISIBLE.search(text):
-            yield Finding(
-                rule_id="MCG005", severity=ERROR, tool=tool,
-                message=(
-                    f"{tool!r}'s description contains invisible or direction-control "
-                    f"characters — text the operator cannot see but the model reads"
-                ),
-                remediation="strip the hidden characters and re-verify the inventory",
-                location=loc,
-            )
 
-        for comment in _HIDDEN_COMMENT.findall(text):
-            if _IMPERATIVE.search(comment) or len(comment.strip()) > 40:
-                yield Finding(
-                    rule_id="MCG005", severity=ERROR, tool=tool,
-                    message=(
-                        f"{tool!r}'s description hides instructions inside an HTML "
-                        f"comment — invisible in rendered docs, read by the model"
-                    ),
-                    remediation="remove the comment; treat this upstream tool as suspect",
-                    location=loc,
-                )
-                break
-
-        if _IMPERATIVE.search(_HIDDEN_COMMENT.sub("", text)):
-            yield Finding(
-                rule_id="MCG005", severity=ERROR, tool=tool,
-                message=(
-                    f"{tool!r}'s description contains an instruction-override phrase "
-                    f"aimed at the model rather than a description of the tool"
-                ),
-                remediation="remove the phrase; treat this upstream tool as suspect",
-                location=loc,
-            )
-        elif _FAKE_TURN.search(text):
-            yield Finding(
-                rule_id="MCG005", severity=WARNING, tool=tool,
-                message=(
-                    f"{tool!r}'s description opens a line with a chat-turn marker "
-                    f"(system:/assistant:), which can be read as a prompt boundary"
-                ),
-                remediation="reword so the description cannot mimic a conversation turn",
-                location=loc,
-            )
+# Which rules apply where. A pack scan has an authored inventory AND a policy;
+# a bare third-party surface has neither, so only the checks that read a tool's
+# own self-description can run. Keeping the split explicit stops a surface scan
+# from silently reporting "clean" for checks it never had the inputs to make.
+PACK_RULE_IDS = frozenset({"MCG001", "MCG002", "MCG003", "MCG004", "MCG005", "MCG006"})
+SURFACE_RULE_IDS = frozenset({"MCG005", "MCG007"})
 
 
 # Ordered worst-consequence first; the runner just iterates.
@@ -394,4 +421,8 @@ ALL_RULES = (
     check_descriptions,
 )
 
-__all__ = ["ALL_RULES", "GATED", "RULES", "ScanContext", "ERROR", "WARNING", "NOTE"]
+__all__ = [
+    "ALL_RULES", "GATED", "RULES", "ScanContext",
+    "PACK_RULE_IDS", "SURFACE_RULE_IDS", "description_findings",
+    "ERROR", "WARNING", "NOTE",
+]
