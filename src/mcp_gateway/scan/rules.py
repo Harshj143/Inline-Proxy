@@ -70,6 +70,14 @@ RULES: dict[str, dict[str, str]] = {
                 "operator — hidden comments, invisible characters, or an override "
                 "phrase. This is the tool-poisoning pattern.",
     },
+    "MCG008": {
+        "title": "Tool surface drifted from its pin",
+        "owasp": "Agentic: Tool Poisoning / Supply Chain",
+        "help": "A pinned tool's description or metadata changed, or the server "
+                "grew a tool nobody reviewed. A changed description on an approved "
+                "tool is the rug-pull signature: the tool you reviewed is not the "
+                "tool the model is now being told about.",
+    },
     "MCG007": {
         "title": "Server misrepresents what a tool does",
         "owasp": "Agentic: Tool Poisoning / Supply Chain",
@@ -409,6 +417,8 @@ def check_descriptions(ctx: ScanContext) -> Iterator[Finding]:
 # from silently reporting "clean" for checks it never had the inputs to make.
 PACK_RULE_IDS = frozenset({"MCG001", "MCG002", "MCG003", "MCG004", "MCG005", "MCG006"})
 SURFACE_RULE_IDS = frozenset({"MCG005", "MCG007"})
+# Only reachable with a pin to compare against (`--check-pin`).
+DRIFT_RULE_IDS = frozenset({"MCG008"})
 
 
 # Ordered worst-consequence first; the runner just iterates.
@@ -423,6 +433,7 @@ ALL_RULES = (
 
 __all__ = [
     "ALL_RULES", "GATED", "RULES", "ScanContext",
-    "PACK_RULE_IDS", "SURFACE_RULE_IDS", "description_findings",
+    "PACK_RULE_IDS", "SURFACE_RULE_IDS", "DRIFT_RULE_IDS",
+    "description_findings",
     "ERROR", "WARNING", "NOTE",
 ]

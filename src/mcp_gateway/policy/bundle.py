@@ -414,11 +414,26 @@ def _parse_layer_text(text: str, name: str) -> PolicyLayer:
     return parse_document(document, source=name, fallback_name=Path(name).stem)
 
 
-def _canonical(obj: Any) -> bytes:
-    """Deterministic bytes for hashing/signing: sorted keys, no incidental space."""
+def canonical_bytes(obj: Any) -> bytes:
+    """Deterministic bytes for hashing/signing: sorted keys, no incidental space.
+
+    Public because the scan pin file (`scan/pin.py`) hashes a tool surface and
+    must produce byte-identical results to this — one canonicalisation and one
+    hash construction in the codebase, not two that drift apart.
+    """
     return json.dumps(
         obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False
     ).encode("utf-8")
+
+
+def hash_payload(obj: Any) -> str:
+    """`sha256:<hex>` over the canonical encoding of `obj`."""
+    return _HASH_PREFIX + hashlib.sha256(canonical_bytes(obj)).hexdigest()
+
+
+def _canonical(obj: Any) -> bytes:
+    """Back-compat alias for the internal call sites."""
+    return canonical_bytes(obj)
 
 
 def _iso(dt: datetime) -> str:

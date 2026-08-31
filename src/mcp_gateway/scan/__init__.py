@@ -38,6 +38,14 @@ from mcp_gateway.scan.discover import (
 )
 from mcp_gateway.scan.emit import emit_pack
 from mcp_gateway.scan.model import ERROR, NOTE, SEVERITIES, WARNING, Finding, ScanReport
+from mcp_gateway.scan.pin import (
+    Pin,
+    PinError,
+    build_pin,
+    check_drift,
+    read_pin,
+    write_pin,
+)
 from mcp_gateway.scan.report import format_text, to_json, to_sarif
 from mcp_gateway.scan.rules import (
     ALL_RULES,
@@ -98,15 +106,19 @@ def scan_named(name: str, *, root: Path | None = None) -> ScanReport:
     return scan_connector(find_connector(name), root=root)
 
 
-def scan_manifest(path: str | Path, *, root: Path | None = None) -> tuple[ScanReport, list]:
+def scan_manifest(
+    path: str | Path, *, root: Path | None = None, pin=None
+) -> tuple[ScanReport, list]:
     """Scan a static tool-table export. Nothing is executed (the CI-safe path)."""
     specs = discover_from_manifest(path)
-    report = scan_surface(specs, source=str(path), root=root, location=Path(path))
+    report = scan_surface(
+        specs, source=str(path), root=root, location=Path(path), pin=pin
+    )
     return report, specs
 
 
 def scan_server(
-    command: list[str], *, root: Path | None = None, timeout: float = 20.0
+    command: list[str], *, root: Path | None = None, timeout: float = 20.0, pin=None
 ) -> tuple[ScanReport, list]:
     """Launch an MCP server, read its surface, and scan it.
 
@@ -114,7 +126,7 @@ def scan_server(
     """
     specs = discover_from_server(command, timeout=timeout)
     source = describe_source(command, None)
-    return scan_surface(specs, source=source, root=root), specs
+    return scan_surface(specs, source=source, root=root, pin=pin), specs
 
 
 __all__ = [
@@ -125,6 +137,7 @@ __all__ = [
     "scan_manifest", "scan_server", "scan_surface", "summarize",
     "ToolSpec", "DiscoveryError", "Classification", "classify_all",
     "emit_pack",
+    "Pin", "PinError", "build_pin", "write_pin", "read_pin", "check_drift",
     "format_text", "to_json", "to_sarif",
     "ConnectorError",
 ]

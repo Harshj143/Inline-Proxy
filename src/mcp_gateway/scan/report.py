@@ -41,7 +41,7 @@ def format_text(report: ScanReport, *, root: Path | None = None) -> str:
     lines = [f"scan: {report.target}  ({report.tools_scanned} tool(s) inventoried)", ""]
 
     if not findings:
-        lines.append("  no findings — the pack's policy matches its inventory")
+        lines.append("  no findings")
     for f in findings:
         where = _rel(f.location.path, root)
         anchor = f"{where}:{f.location.line}" if f.location.line else where

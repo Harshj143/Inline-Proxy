@@ -1,0 +1,116 @@
+# Posture scan on every PR.
+#
+# Two jobs, because they answer different questions and fail for different
+# reasons:
+#
+#   packs  — do the connector packs we SHIP still hold together? Every pack is
+#            discovered, so a new pack is covered with no edit here. This gates
+#            the merge: a pack that stops matching its own inventory is a
+#            regression in a security control.
+#   drift  — has an upstream server changed its tool descriptions since we
+#            pinned them? This is the rug-pull check, and it is deliberately
+#            NOT gated on the PR: upstream drift is not the PR author's fault.
+#            It reports, and the SARIF lands in the Security tab.
+name: scan
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write     # SARIF upload
+
+jobs:
+  packs:
+    name: scan every shipped pack
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Core install only: the scanner must not need an extra to run, or it
+      # cannot be the cheap first step it is meant to be.
+      - name: Install (core only)
+        run: pip install -e .
+
+      - name: Scan packs
+        run: |
+          set -euo pipefail
+          status=0
+          for pack in connectors/*/; do
+            name=$(basename "$pack")
+            echo "::group::scan $name"
+            mcp-gateway scan --connector "$name" --root . || status=1
+            echo "::endgroup::"
+          done
+          exit $status
+
+      - name: SARIF for the Security tab
+        if: always()
+        run: |
+          set -euo pipefail
+          for pack in connectors/*/; do
+            name=$(basename "$pack")
+            mcp-gateway scan --connector "$name" --root . \
+              --sarif "scan-$name.sarif" --fail-on never || true
+          done
+          # One combined run so the Security tab shows a single scan.
+          python - <<'PY'
+          import glob, json
+          runs = []
+          for path in sorted(glob.glob("scan-*.sarif")):
+              with open(path) as fh:
+                  runs.extend(json.load(fh)["runs"])
+          combined = {
+              "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+              "version": "2.1.0",
+              "runs": runs,
+          }
+          with open("scan.sarif", "w") as fh:
+              json.dump(combined, fh)
+          PY
+
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: scan.sarif
+          category: mcp-gateway-scan
+
+      - name: Detector precision (gates the false-positive rate)
+        run: mcp-gateway scan --eval
+
+  drift:
+    name: upstream drift (rug-pull check)
+    runs-on: ubuntu-latest
+    # Reports, never blocks: an upstream that changed its descriptions is not
+    # something the PR author can fix, and a red X they cannot clear is a red X
+    # they learn to ignore.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: pip install -e .
+      - name: Check pinned surfaces
+        run: |
+          set -uo pipefail
+          shopt -s nullglob
+          pins=(connectors/*/surface.pin.json)
+          if [ ${#pins[@]} -eq 0 ]; then
+            echo "no pinned surfaces yet — see docs: scan --manifest ... --pin"
+            exit 0
+          fi
+          for pin in "${pins[@]}"; do
+            pack=$(basename "$(dirname "$pin")")
+            manifest="connectors/$pack/tools.json"
+            [ -f "$manifest" ] || continue
+            echo "::group::drift $pack"
+            mcp-gateway scan --manifest "$manifest" --check-pin "$pin" --root . || true
+            echo "::endgroup::"
+          done

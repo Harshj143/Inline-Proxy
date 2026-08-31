@@ -119,11 +119,13 @@ def scan_surface(
     root: Path | None = None,
     location: Path | None = None,
     policed: bool = False,
+    pin=None,
 ) -> ScanReport:
     """Run the surface rules over a discovered tool list.
 
     `policed=True` suppresses the posture findings — used when the caller already
     has a policy for this server and only wants the description/annotation checks.
+    `pin` adds drift detection (MCG008) against a previously approved surface.
     """
     loc = Location(location or Path(source), 0)
     classes = classify_all(specs)
@@ -135,6 +137,10 @@ def scan_surface(
         report.findings.extend(description_findings(spec.name, spec.description, loc))
     report.findings.extend(_mismatch_findings(specs, classes, loc))
     report.findings.extend(_posture_findings(classes, loc, policed=policed))
+    if pin is not None:
+        from mcp_gateway.scan.pin import check_drift
+
+        report.findings.extend(check_drift(pin, specs, location=loc))
     return report
 
 

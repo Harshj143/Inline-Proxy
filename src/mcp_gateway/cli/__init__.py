@@ -552,6 +552,13 @@ def _build_parser() -> argparse.ArgumentParser:
                       help="overwrite a non-empty --emit-pack directory")
     scan.add_argument("--timeout", type=float, default=20.0, metavar="SECONDS",
                       help="how long to wait on a --server probe (default: 20)")
+    scan.add_argument("--pin", metavar="FILE", default=None,
+                      help="record the scanned surface to FILE so later scans can "
+                           "detect drift (--manifest/--server only)")
+    scan.add_argument("--check-pin", metavar="FILE", default=None,
+                      help="compare the scanned surface against a pin and report "
+                           "drift — a changed description on an approved tool is "
+                           "the rug-pull signature")
 
     sub.add_parser("version", help="print the gateway version")
     return parser
@@ -1353,15 +1360,18 @@ def _run_scan(ns: argparse.Namespace) -> int:
     from pathlib import Path as _Path
 
     from mcp_gateway.scan import (
+        build_pin,
         classify_all,
         emit_pack,
         format_text,
+        read_pin,
         scan_manifest,
         scan_named,
         scan_pack,
         scan_server,
         to_json,
         to_sarif,
+        write_pin,
     )
     from mcp_gateway.scan import summarize as _summarize
 
@@ -1372,17 +1382,27 @@ def _run_scan(ns: argparse.Namespace) -> int:
         return 0
 
     root = _Path(ns.root) if ns.root else None
+    if (ns.pin or ns.check_pin) and (ns.connector or ns.pack):
+        raise GatewayError("--pin/--check-pin apply to a scanned SURFACE; use "
+                           "--manifest or --server (a pack is already a reviewed "
+                           "record of its own surface)")
+
+    pin = read_pin(ns.check_pin) if ns.check_pin else None
     specs = None
     if ns.connector:
         report = scan_named(ns.connector, root=root)
     elif ns.pack:
         report = scan_pack(ns.pack, root=root)
     elif ns.manifest:
-        report, specs = scan_manifest(ns.manifest, root=root)
+        report, specs = scan_manifest(ns.manifest, root=root, pin=pin)
     else:
         report, specs = scan_server(
-            shlex.split(ns.server), root=root, timeout=ns.timeout
+            shlex.split(ns.server), root=root, timeout=ns.timeout, pin=pin
         )
+
+    if ns.pin:
+        written = write_pin(build_pin(specs, source=report.target), ns.pin)
+        print(f"pinned {len(specs)} tool(s) to {written}", file=sys.stderr)
 
     if ns.emit_pack:
         if specs is None:

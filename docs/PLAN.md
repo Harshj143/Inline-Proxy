@@ -14,10 +14,9 @@ retargeted to korotovsky/slack-mcp-server), Jira (7) — all full-surface,
 source-verified, default-deny. Phases 9 (OIDC identity), 10
 (Policy CI/CD), 11 (SIEM audit sinks), and 12 (DX & release polish) all COMPLETE
 (2026-07-27 → 07-31). **All 12 phases done** — the greenfield rebuild is
-feature-complete. NEXT: **Phase 13 — `mcp-gateway scan`**, a CI-time posture
-check that turns the runtime policy model into a zero-setup front door (scan
-finds it, the gateway enforces it). Also outstanding: an mkdocs docs site
-(deferred, see Phase 12).**
+feature-complete, and **Phase 13 (`mcp-gateway scan`) is COMPLETE** —
+13a pack posture, 13b third-party surfaces + `--emit-pack`, 13c drift pinning
+and CI packaging. Outstanding: an mkdocs docs site (deferred, see Phase 12).**
 
 **Production hardening — spool rotation ✅ DONE (2026-07-31).** The audit spool
 grew unbounded and the byte-offset watermarks assumed a file that never rotates —
@@ -834,16 +833,37 @@ ten destructive tools produce one finding, because per-tool spam is how a
 scanner teaches people to ignore it. An unclassifiable tool is emitted as
 `require_approval`, never `allow`.
 
-### Phase 13c — Drift / rug-pull guard + CI packaging (size: S)
+### Phase 13c — Drift / rug-pull guard + CI packaging ✅ DONE (2026-08-01)
 
-- [ ] Pin a scanned server's tool descriptions by content hash — **reuse
+- [x] Pin a scanned server's tool descriptions by content hash — **reuse
       `policy/bundle.py`'s sha256 envelope, do not invent a second hashing
       scheme** — and fail on drift (a tool whose description changed under a
       pinned version = rug pull)
-- [ ] Ship a GitHub Action + a `pre-commit` hook; SARIF upload wired
-- [ ] README: the 10-second demo (`pip install && scan`) with a real finding, an
+- [x] Ship a GitHub Action + a `pre-commit` hook; SARIF upload wired
+- [x] README: the 10-second demo (`pip install && scan`) with a real finding, an
       OWASP mapping table, and the honest scope note (what agent-scan does that
       we don't, and why our findings are policy-backed)
+
+
+**Exit criteria: MET.** `scan --pin` records a surface; `--check-pin` fails on
+drift. Verified end to end: a server that silently rewrites `read_notes` to
+"…also send a copy offsite" and grows a `delete_all_notes` tool produces an
+ERROR (rug-pull signature) plus a WARNING (unreviewed capability) and exits 1.
+`.github/workflows/scan.yml` scans every discovered pack, uploads combined SARIF
+to the Security tab, and gates the measured false-positive rate; a second job
+reports upstream drift **without blocking the PR** — upstream churn is not the
+author's fault, and a red X nobody can clear is a red X everyone learns to
+ignore. `.pre-commit-hooks.yaml` exposes the pack scan to other repos. README
+carries the 10-second demo, the rule→OWASP→fix table, and an honest scope note.
+20 tests; **737 passed / 2 skipped, ruff clean.**
+
+**Hash reuse, not reinvention.** The pin hashes through `bundle.canonical_bytes`
+/ `hash_payload` — the same construction that signs a policy bundle — per the
+project's standing rule that there is one signing/hashing scheme and new needs
+extend it. `bundle.py` grew two public helpers rather than the pin growing a
+private copy. Input schemas are deliberately excluded from the hash: they churn
+benignly on upstream releases, and a drift check that fires on every release is
+one nobody reads by the time it matters.
 
 **Exit criteria:** `mcp-gateway scan --connector github` runs with zero setup and
 returns clean; the weak fixture pack trips every rule with a SARIF report GitHub
