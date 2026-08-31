@@ -509,6 +509,32 @@ def _build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8080)
 
+    scan = sub.add_parser(
+        "scan",
+        help="check a connector pack's posture (CI-time, no server needed)",
+        description=(
+            "Read a pack's tool inventory and its policy and report where they "
+            "disagree: unguarded exfiltration sinks, destructive tools that are "
+            "not blocked, secret-bearing output that is not contained, poisoned "
+            "tool descriptions, and open-by-default posture. No proxy, no "
+            "upstream server, no API key. Every finding names the gateway "
+            "primitive that fixes it."
+        ),
+    )
+    scan_src = scan.add_mutually_exclusive_group(required=True)
+    scan_src.add_argument("--connector", metavar="NAME",
+                          help="a pack by name (see `connectors list`)")
+    scan_src.add_argument("--pack", metavar="DIR",
+                          help="a connector directory to scan in place")
+    scan.add_argument("--json", action="store_true", help="machine-readable output")
+    scan.add_argument("--sarif", nargs="?", const="-", metavar="FILE",
+                      help="SARIF 2.1.0 for GitHub code scanning ('-' or omit for stdout)")
+    scan.add_argument("--fail-on", default="error",
+                      choices=["error", "warning", "note", "never"],
+                      help="exit non-zero at or above this severity (default: error)")
+    scan.add_argument("--root", metavar="DIR", default=None,
+                      help="report paths relative to this directory (default: the pack)")
+
     sub.add_parser("version", help="print the gateway version")
     return parser
 
@@ -1303,11 +1329,41 @@ def _run_connectors_scaffold(ns: argparse.Namespace) -> int:
     return 0
 
 
+def _run_scan(ns: argparse.Namespace) -> int:
+    """Scan a pack and render it. Exit code is the CI gate."""
+    from pathlib import Path as _Path
+
+    from mcp_gateway.scan import format_text, scan_named, scan_pack, to_json, to_sarif
+
+    root = _Path(ns.root) if ns.root else None
+    report = scan_named(ns.connector, root=root) if ns.connector \
+        else scan_pack(ns.pack, root=root)
+
+    if ns.json:
+        print(to_json(report))
+    elif ns.sarif:
+        sarif = to_sarif(report, root=root)
+        if ns.sarif == "-":
+            print(sarif)
+        else:
+            _Path(ns.sarif).write_text(sarif, encoding="utf-8")
+            counts = report.counts()
+            print(f"wrote SARIF to {ns.sarif} "
+                  f"({counts['error']} error(s), {counts['warning']} warning(s))",
+                  file=sys.stderr)
+    else:
+        print(format_text(report, root=root))
+
+    return 1 if report.should_fail(ns.fail_on) else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     ns = _build_parser().parse_args(argv)
     try:
         if ns.command == "wrap":
             return _run_wrap(ns)
+        if ns.command == "scan":
+            return _run_scan(ns)
         if ns.command == "connectors":
             if ns.connectors_command == "list":
                 return _run_connectors_list(ns)

@@ -1,0 +1,8 @@
+# Minimal goldens so the fixture is a well-formed pack; the point of this
+# directory is the SCAN result, asserted in tests/unit/test_scan.py.
+tests:
+  - name: the unguarded sink is (regrettably) allowed
+    tool: evil_gist
+    expect:
+      outcome: allow
+      action: allow

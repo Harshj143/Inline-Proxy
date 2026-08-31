@@ -755,12 +755,12 @@ tool looks dangerous." Ours ends at "…and here is the rule that contains it, a
 `wrap --connector X` enforces it now." No other tool can close that loop, because
 nobody else ships both halves against one policy model.
 
-### Phase 13a — Scan over a connector pack (size: S)
+### Phase 13a — Scan over a connector pack ✅ DONE (2026-08-01)
 
-- [ ] `scan/` package: rules operate on the pack pair we already produce —
+- [x] `scan/` package: rules operate on the pack pair we already produce —
       `tools.yaml` (risk-classified inventory) + `policy.yaml` (the rules).
       Pure stdlib; no runtime, no API keys, no network.
-- [ ] Rule set v1, each mapped to OWASP Agentic/LLM Top 10 AND to the gateway
+- [x] Rule set v1, each mapped to OWASP Agentic/LLM Top 10 AND to the gateway
       primitive that fixes it:
       - `MCG001` untrusted-source tool reaches an exfil-capable sink with no
         approval/taint gate between them (a static read of `taint_sources` /
@@ -772,10 +772,28 @@ nobody else ships both halves against one policy model.
       - `MCG005` tool description carries hidden-instruction patterns
         (imperative text aimed at the model, HTML comments, "ignore previous")
       - `MCG006` `default_action` is not `block` (open-by-default posture)
-- [ ] Reporters: console (default), `--json`, **`--sarif`** for GitHub code scanning
-- [ ] Exit codes for CI gating; `--fail-on {error,warning,never}`
-- [ ] Goldens: a deliberately-weak fixture pack that must trip every rule, and
+- [x] Reporters: console (default), `--json`, **`--sarif`** for GitHub code scanning
+- [x] Exit codes for CI gating; `--fail-on {error,warning,never}`
+- [x] Goldens: a deliberately-weak fixture pack that must trip every rule, and
       the shipped packs which must come back clean
+
+
+**Exit criteria: MET.** `scan --connector github|slack|jira|example` returns
+**zero findings across 195 inventoried tools**, while the `tests/fixtures/weakpack`
+negative control trips **all six rules** with accurate line anchors — the two
+assertions together are what make "clean" mean "checked" rather than "never
+fires". SARIF validated (2.1.0, relative URIs, only fired rules declared);
+`--fail-on` gates CI. 24 tests; 680 passed / 2 skipped, ruff clean.
+
+**Precision correction made during the build, worth recording.** The first cut of
+MCG003 flagged any role overlay that granted a write. Run against the shipped
+packs it produced **77 findings, every one a false positive** — a reviewer
+commenting or a release-manager merging is the documented purpose of those roles,
+not a weakness. The role check was narrowed to *destructive* tools (plus
+secret-adjacent under MCG004), where no role has a legitimate grant. This is the
+whole positioning in miniature: the industry's YARA-style MCP scanners were
+measured near a 78% false-positive rate, and `test_shipped_packs_scan_clean`
+now fails the build if a future rule reintroduces that noise.
 
 ### Phase 13b — Scan an arbitrary MCP server (size: M)
 
